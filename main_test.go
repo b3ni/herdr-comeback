@@ -22,12 +22,19 @@ func TestMain(m *testing.M) {
 // config folder. It returns what comeback writes and the herdr calls it made, one per line.
 func runComeback(t *testing.T, configDir string, args ...string) (string, string) {
 	t.Helper()
+	return runComebackWith(t, sampleSession, configDir, "", args...)
+}
+
+// runComebackWith is runComeback with the session.json it is given and, if it is not empty, herdr's state folder for
+// the plugin (HERDR_PLUGIN_STATE_DIR).
+func runComebackWith(t *testing.T, session, configDir, stateDir string, args ...string) (string, string) {
+	t.Helper()
 	dir := t.TempDir()
 	sessionDir := filepath.Join(dir, "session")
 	if err := os.Mkdir(sessionDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(sessionDir, "session.json"), []byte(sampleSession), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(sessionDir, "session.json"), []byte(session), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	calls := filepath.Join(dir, "calls.log")
@@ -50,6 +57,9 @@ esac
 		}
 	}
 	cmd.Env = append(cmd.Env, "COMEBACK_RUN_MAIN=1", "HERDR_BIN_PATH="+herdr, "HERDR_PLUGIN_CONFIG_DIR="+configDir)
+	if stateDir != "" {
+		cmd.Env = append(cmd.Env, "HERDR_PLUGIN_STATE_DIR="+stateDir)
+	}
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("comeback %v: %v\n%s", args, err, out)

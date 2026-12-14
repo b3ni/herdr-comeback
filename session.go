@@ -9,10 +9,10 @@ import (
 
 // Saved is a plugin pane as herdr records it in session.json: with the command it was opened with.
 type Saved struct {
-	PaneID string // the id herdr's CLI uses, like "wG:pS"
-	Label  string
-	Cwd    string
-	Argv   []string
+	PaneID string   `json:"pane_id"` // the id herdr's CLI uses, like "wG:pS"
+	Label  string   `json:"label"`
+	Cwd    string   `json:"cwd"`
+	Argv   []string `json:"argv"`
 }
 
 type sessionJSON struct {

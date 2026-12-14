@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 // The shape of herdr 0.9.5's session.json (what matters of it): internal pane keys and their public number.
@@ -95,10 +96,40 @@ type fake struct {
 	processes map[string]Process
 	ran       map[string]string
 	fails     map[string]error
+	later     map[string][]Process
+	calls     map[string]int
 }
 
-func (f *fake) Panes() ([]Pane, error)            { return f.panes, nil }
-func (f *fake) Process(p string) (Process, error) { return f.processes[p], nil }
+// By default no test waits for real: the clock only moves when Relaunch sleeps.
+func init() { useClock(new(time.Duration)) }
+
+func useClock(elapsed *time.Duration) {
+	start := time.Now()
+	now = func() time.Time { return start.Add(*elapsed) }
+	sleep = func(d time.Duration) { *elapsed += d }
+}
+
+// useFakeClock makes Relaunch wait on a clock that only moves when it sleeps, so a test does not wait for real.
+func useFakeClock(t *testing.T) *time.Duration {
+	t.Helper()
+	elapsed := new(time.Duration)
+	origNow, origSleep := now, sleep
+	useClock(elapsed)
+	t.Cleanup(func() { now, sleep = origNow, origSleep })
+	return elapsed
+}
+
+func (f *fake) Panes() ([]Pane, error) { return f.panes, nil }
+
+// Process gives what runs in the pane; if the pane has a `later` list, each call takes the next of its answers (the
+// last one repeats), as a shell that is still starting does.
+func (f *fake) Process(p string) (Process, error) {
+	if l := f.later[p]; len(l) > 0 {
+		f.calls[p]++
+		return l[min(f.calls[p], len(l))-1], nil
+	}
+	return f.processes[p], nil
+}
 func (f *fake) Run(p, command string) error {
 	if err := f.fails[p]; err != nil {
 		return err
@@ -140,6 +171,43 @@ func TestRelaunchesAnEmptyShell(t *testing.T) {
 	}
 	if want := "wG:pS: ran `exec omni panel --cada 30s`\n"; log.String() != want {
 		t.Errorf("log = %q, want %q", log.String(), want)
+	}
+}
+
+func TestRelaunchesAPaneWhoseShellIsStillStarting(t *testing.T) {
+	useFakeClock(t)
+	h := &fake{
+		panes: []Pane{{"wG:pS", "omnitool"}},
+		later: map[string][]Process{"wG:pS": {process(10, "/usr/bin/starship"), process(10, "/usr/bin/starship"), process(10, "/bin/bash")}},
+		calls: map[string]int{},
+	}
+	var log bytes.Buffer
+	res, err := Relaunch(h, []Saved{savedOmni("wG:pS")}, onlyOmni, false, testAllowedPath, &log)
+	if err != nil || res != (Result{Launched: 1}) {
+		t.Fatalf("res = %+v, err = %v\n%s", res, err, log.String())
+	}
+	if got := h.ran["wG:pS"]; got != "exec omni panel --cada 30s" {
+		t.Errorf("ran %q", got)
+	}
+}
+
+func TestSkipsAPaneThatKeepsRunningSomethingElseAfterTheWait(t *testing.T) {
+	elapsed := useFakeClock(t)
+	h := &fake{
+		panes: []Pane{{"a:p1", "omnitool"}},
+		later: map[string][]Process{"a:p1": {process(10, "omni", "panel")}},
+		calls: map[string]int{},
+	}
+	var log bytes.Buffer
+	res, err := Relaunch(h, []Saved{savedOmni("a:p1")}, onlyOmni, false, testAllowedPath, &log)
+	if err != nil || res != (Result{Skipped: 1}) || len(h.ran) != 0 {
+		t.Fatalf("res = %+v, err = %v, ran = %v\n%s", res, err, h.ran, log.String())
+	}
+	if h.calls["a:p1"] < 2 || *elapsed < settleTimeout || *elapsed > settleTimeout+settlePoll {
+		t.Errorf("process-info called %d times over %v, want it retried until %v", h.calls["a:p1"], *elapsed, settleTimeout)
+	}
+	if !strings.Contains(log.String(), "skipped, already running") {
+		t.Errorf("the log does not say it was skipped as already running:\n%s", log.String())
 	}
 }
 
@@ -363,5 +431,36 @@ func TestReadSavedSkipsPanesWithoutAPublicNumber(t *testing.T) {
 		if got, err := ReadSaved([]byte(data)); err != nil || len(got) != 0 {
 			t.Errorf("public_pane_numbers %s: got %+v, err = %v, want no panes", numbers, got, err)
 		}
+	}
+}
+
+func TestTheWaitForShellsToSettleIsCountedOnceForAllThePanes(t *testing.T) {
+	elapsed := useFakeClock(t)
+	h := &fake{
+		panes: []Pane{{"a:p1", "omnitool"}, {"a:p2", "omnitool"}},
+		later: map[string][]Process{"a:p1": {process(10, "omni", "panel")}, "a:p2": {process(10, "omni", "panel")}},
+		calls: map[string]int{},
+	}
+	res, err := Relaunch(h, []Saved{savedOmni("a:p1"), savedOmni("a:p2")}, onlyOmni, false, testAllowedPath, &bytes.Buffer{})
+	if err != nil || res != (Result{Skipped: 2}) {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if *elapsed != settleTimeout {
+		t.Errorf("it waited %v in total, want exactly %v for both panes together", *elapsed, settleTimeout)
+	}
+}
+
+func TestAProcessInfoErrorIsNotRetried(t *testing.T) {
+	elapsed := useFakeClock(t)
+	h := failingHerdr{
+		fake:       &fake{panes: []Pane{{"a:p1", "omnitool"}}},
+		processErr: errors.New("no process info"),
+	}
+	res, err := Relaunch(h, []Saved{savedOmni("a:p1")}, onlyOmni, false, testAllowedPath, &bytes.Buffer{})
+	if err != nil || res.Failed != 1 {
+		t.Fatalf("res = %+v, err = %v", res, err)
+	}
+	if *elapsed != 0 {
+		t.Errorf("it waited %v after an error, want it to fail at once", *elapsed)
 	}
 }

@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.2.1
+
+- A pane whose shell is still starting when the server comes back (a slow `.bashrc`, for instance) is no longer skipped as "already running": the plugin checks again for up to 10 seconds and relaunches the program once only the shell is left.
+- A pane is now relaunched on every restart of herdr, not only the first one. herdr only keeps the command of the panes opened since the last restart, so the plugin now remembers the command of each pane (in `state.json`, in its state folder) and uses it when herdr no longer has it. Panes that no longer exist are forgotten.
+
 ## 0.2.0
 
 - The plugin speaks English: messages, option help, the manifest and the code. The options are now `--dry-run` and `--session`, and the actions `relaunch` and `relaunch-dry-run`.

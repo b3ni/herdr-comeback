@@ -62,3 +62,15 @@ func TestReadmeHasSecurityAndLimitations(t *testing.T) {
 		}
 	}
 }
+
+func TestReadmeExplainsThatItRemembersTheCommands(t *testing.T) {
+	readme := readFile(t, "README.md")
+	for _, want := range []string{"state.json", "state folder", "every restart"} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("README.md does not mention %q", want)
+		}
+	}
+	if strings.Contains(readme, "keeps no state of its own") {
+		t.Error("README.md still says that the plugin keeps no state")
+	}
+}

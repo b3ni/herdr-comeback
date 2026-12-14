@@ -41,6 +41,12 @@ func run(sessionDir string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
+	stateDir := os.Getenv("HERDR_PLUGIN_STATE_DIR")
+	remembered, err := readMemory(stateDir)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "comeback: ignoring %s: %v\n", filepath.Join(stateDir, stateFile), err)
+	}
+	saved = mergeSaved(remembered, saved)
 	configDir := os.Getenv("HERDR_PLUGIN_CONFIG_DIR")
 	allowed, err := readAllowed(configDir)
 	if err != nil {
@@ -50,9 +56,13 @@ func run(sessionDir string, dryRun bool) error {
 	if bin == "" {
 		bin = "herdr"
 	}
-	res, err := Relaunch(CLI{Bin: bin}, saved, allowed, dryRun, allowedPath(configDir), os.Stdout)
+	herdr := &listOnce{Herdr: CLI{Bin: bin}}
+	res, err := Relaunch(herdr, saved, allowed, dryRun, allowedPath(configDir), os.Stdout)
 	if err != nil {
 		return err
+	}
+	if !dryRun {
+		remember(herdr, stateDir, saved)
 	}
 	launched := "launched"
 	if dryRun {
@@ -63,6 +73,39 @@ func run(sessionDir string, dryRun bool) error {
 		return fmt.Errorf("%d panes could not be relaunched", res.Failed)
 	}
 	return nil
+}
+
+// listOnce asks herdr for the live panes only the first time: Relaunch and remember use the same list.
+type listOnce struct {
+	Herdr
+	panes []Pane
+	done  bool
+}
+
+func (l *listOnce) Panes() ([]Pane, error) {
+	if !l.done {
+		panes, err := l.Herdr.Panes()
+		if err != nil {
+			return nil, err
+		}
+		l.panes, l.done = panes, true
+	}
+	return l.panes, nil
+}
+
+// remember saves the command of the panes that are alive, for the next restart. A failure only warns: the panes are
+// already relaunched, and the memory must never stop that.
+func remember(h Herdr, stateDir string, saved []Saved) {
+	if stateDir == "" {
+		return
+	}
+	live, err := h.Panes()
+	if err == nil {
+		err = writeMemory(stateDir, keepLive(saved, live))
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "comeback: could not save %s: %v\n", filepath.Join(stateDir, stateFile), err)
+	}
 }
 
 // readAllowed reads allowed.txt from the plugin's config folder and, if it does not exist, creates it with just the

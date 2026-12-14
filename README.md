@@ -8,21 +8,31 @@ in each plugin pane.
 When the herdr server stops (`herdr server stop`, a reboot), the processes in its panes die. When it starts again, herdr
 restores the workspaces, tabs, panes, working directories and labels, but a pane that a plugin opened with a program
 comes back as an empty shell. herdr does record the command of each plugin pane in `session.json`, as its
-`launch_argv` (like `["lazygit"]`), but it does not use it when it restores the session.
+`launch_argv` (like `["lazygit"]`), but it does not use it when it restores the session. And it only records it for
+the panes opened since the last restart: a pane that was restored, or relaunched, loses it in the next `session.json`.
 
 ## What it does
 
 It runs once each time the server starts (a `[[startup]]` command, when herdr has already restored the session), and
-whenever you ask for it with the action **Relaunch the plugin panes** (`relaunch`). For each plugin pane in
-`session.json`:
+whenever you ask for it with the action **Relaunch the plugin panes** (`relaunch`). For each plugin pane it knows
+(the ones in `session.json`, plus the ones it remembers, see below):
 
 1. It finds the live pane with the same id and the same label. If there is none, it skips it.
 2. If the program is listed in `allowed.txt` and the only thing running in the pane is its shell, it types
    `exec <command>` into the pane with `herdr pane run`. With `exec`, the pane closes when the program exits, as the
    original did.
 
+If something else is in the foreground, it checks again for up to 10 seconds, in case the shell is still starting, before
+deciding that the pane already runs something.
+
 Anything else is skipped, with a line that says why. Running it again is safe: a pane that already runs something is
-left alone. It keeps no state of its own.
+left alone.
+
+Because herdr drops the command of a pane after a restart, the plugin remembers it: every time it runs, it saves the
+id, label and command of each live plugin pane in `state.json`, in the plugin's state folder (`HERDR_PLUGIN_STATE_DIR`),
+and it uses that when `session.json` no longer has the command. This way a pane is relaunched on every restart, not
+only the first one. A pane that no longer exists is forgotten. Without that folder (for example, running it by hand
+outside herdr) it remembers nothing. `--dry-run` does not write it.
 
 To see what it would launch without launching anything, use the action **Relaunch the plugin panes (dry run)**
 (`relaunch-dry-run`), which runs it with `--dry-run`. From the command line:
@@ -77,8 +87,8 @@ The plugin types commands into live panes, so it is careful about what it touche
   starts with them will run.
 - It only types into a pane where the only thing running is the shell (`bash`, `zsh`, `sh`, `dash`, `fish` or
   `ksh`), and whose id and label match the saved pane. A pane where you are running something else is left alone.
-- It runs the command exactly as herdr saved it in `session.json`, with its arguments quoted for the pane's shell
-  (POSIX shells or `fish`).
+- It runs the command exactly as herdr saved it in `session.json` (or as the plugin remembered it in `state.json`),
+  with its arguments quoted for the pane's shell (POSIX shells or `fish`).
 
 ## Limitations
 
@@ -88,3 +98,5 @@ The plugin types commands into live panes, so it is careful about what it touche
 - Linux and macOS only.
 - It does not create panes or change the layout: it only fills in the panes that herdr restored.
 - A pane that herdr no longer has with the same id and label is not relaunched.
+- It can only remember a pane it has seen with its command in `session.json` while the plugin was installed: a pane
+  that was already restored before that, without its command, cannot be relaunched.
