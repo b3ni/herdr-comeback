@@ -1,0 +1,32 @@
+# herdr-comeback: after the herdr server restarts, relaunches the program of the plugin panes. herdr records in
+# session.json the `launch_argv` of each plugin pane, but when it restores the session it leaves the pane as an empty
+# shell; this plugin reads that data and runs the command in the panes that ask for it. See README.md.
+#
+# Install it with `herdr plugin install b3ni/herdr-comeback`: scripts/install.sh downloads the binary of this version
+# into bin/comeback. A linked copy (`herdr plugin link <path to this folder>`) is not built: build the working tree
+# with `go build -o bin/comeback .` (scripts/install.sh would download the released binary instead).
+
+id = "herdr-comeback"
+name = "herdr-comeback"
+version = "0.2.0"
+min_herdr_version = "0.9.5"
+description = "Relaunches the program of the plugin panes when herdr restores the session"
+platforms = ["linux", "macos"]
+
+[[build]]
+command = ["sh", "scripts/install.sh"]
+
+# Once per server start, when herdr has already restored the session and its API answers.
+[[startup]]
+command = ["./bin/comeback"]
+
+# The same by hand (action palette or a shortcut): it only touches the panes that are still an empty shell.
+[[actions]]
+id = "relaunch"
+title = "Relaunch the plugin panes"
+command = ["./bin/comeback"]
+
+[[actions]]
+id = "relaunch-dry-run"
+title = "Relaunch the plugin panes (dry run)"
+command = ["./bin/comeback", "--dry-run"]
