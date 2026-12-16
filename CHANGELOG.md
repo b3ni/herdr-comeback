@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.2
+
+- With several herdr sessions, each one now remembers the commands of its own panes. Until now they shared one memory, so starting a session made the plugin forget the panes of the others (which then came back as empty shells), and it could run in one session a command remembered for another. After updating, each session recovers its panes from the old shared memory the first time it starts. `allowed.txt` is still shared by all of them.
+
 ## 0.2.1
 
 - A pane whose shell is still starting when the server comes back (a slow `.bashrc`, for instance) is no longer skipped as "already running": the plugin checks again for up to 10 seconds and relaunches the program once only the shell is left.

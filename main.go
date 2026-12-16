@@ -41,12 +41,6 @@ func run(sessionDir string, dryRun bool) error {
 	if err != nil {
 		return err
 	}
-	stateDir := os.Getenv("HERDR_PLUGIN_STATE_DIR")
-	remembered, err := readMemory(stateDir)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "comeback: ignoring %s: %v\n", filepath.Join(stateDir, stateFile), err)
-	}
-	saved = mergeSaved(remembered, saved)
 	configDir := os.Getenv("HERDR_PLUGIN_CONFIG_DIR")
 	allowed, err := readAllowed(configDir)
 	if err != nil {
@@ -57,12 +51,23 @@ func run(sessionDir string, dryRun bool) error {
 		bin = "herdr"
 	}
 	herdr := &listOnce{Herdr: CLI{Bin: bin}}
+	live, err := herdr.Panes()
+	if err != nil {
+		return err
+	}
+	stateDir := os.Getenv("HERDR_PLUGIN_STATE_DIR")
+	memoryDir := sessionMemoryDir(stateDir, sessionDir)
+	remembered, err := recall(memoryDir, stateDir, live)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "comeback: ignoring %v\n", err)
+	}
+	saved = mergeSaved(remembered, saved)
 	res, err := Relaunch(herdr, saved, allowed, dryRun, allowedPath(configDir), os.Stdout)
 	if err != nil {
 		return err
 	}
 	if !dryRun {
-		remember(herdr, stateDir, saved)
+		remember(herdr, memoryDir, saved)
 	}
 	launched := "launched"
 	if dryRun {
@@ -75,7 +80,7 @@ func run(sessionDir string, dryRun bool) error {
 	return nil
 }
 
-// listOnce asks herdr for the live panes only the first time: Relaunch and remember use the same list.
+// listOnce asks herdr for the live panes only the first time: recall, Relaunch and remember use the same list.
 type listOnce struct {
 	Herdr
 	panes []Pane
@@ -95,16 +100,16 @@ func (l *listOnce) Panes() ([]Pane, error) {
 
 // remember saves the command of the panes that are alive, for the next restart. A failure only warns: the panes are
 // already relaunched, and the memory must never stop that.
-func remember(h Herdr, stateDir string, saved []Saved) {
-	if stateDir == "" {
+func remember(h Herdr, memoryDir string, saved []Saved) {
+	if memoryDir == "" {
 		return
 	}
 	live, err := h.Panes()
 	if err == nil {
-		err = writeMemory(stateDir, keepLive(saved, live))
+		err = writeMemory(memoryDir, keepLive(saved, live))
 	}
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "comeback: could not save %s: %v\n", filepath.Join(stateDir, stateFile), err)
+		fmt.Fprintf(os.Stderr, "comeback: could not save %s: %v\n", filepath.Join(memoryDir, stateFile), err)
 	}
 }
 

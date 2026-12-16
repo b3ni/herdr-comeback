@@ -22,18 +22,14 @@ func TestMain(m *testing.M) {
 // config folder. It returns what comeback writes and the herdr calls it made, one per line.
 func runComeback(t *testing.T, configDir string, args ...string) (string, string) {
 	t.Helper()
-	return runComebackWith(t, sampleSession, configDir, "", args...)
+	return runComebackWith(t, t.TempDir(), sampleSession, configDir, "", args...)
 }
 
-// runComebackWith is runComeback with the session.json it is given and, if it is not empty, herdr's state folder for
-// the plugin (HERDR_PLUGIN_STATE_DIR).
-func runComebackWith(t *testing.T, session, configDir, stateDir string, args ...string) (string, string) {
+// runComebackWith is runComeback for the herdr session of the folder it is given (each folder is a session), with that
+// session.json and, if it is not empty, herdr's state folder for the plugin (HERDR_PLUGIN_STATE_DIR).
+func runComebackWith(t *testing.T, sessionDir, session, configDir, stateDir string, args ...string) (string, string) {
 	t.Helper()
 	dir := t.TempDir()
-	sessionDir := filepath.Join(dir, "session")
-	if err := os.Mkdir(sessionDir, 0o755); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.WriteFile(filepath.Join(sessionDir, "session.json"), []byte(session), 0o644); err != nil {
 		t.Fatal(err)
 	}

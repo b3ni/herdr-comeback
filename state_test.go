@@ -106,13 +106,14 @@ func allowOmni(t *testing.T) string {
 }
 
 func TestRunRemembersThePanesAndForgetsTheDeadOnes(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir, sessionDir := t.TempDir(), t.TempDir()
+	memory := sessionMemoryDir(stateDir, sessionDir)
 	stale := []Saved{{PaneID: "wX:p1", Label: "gone", Argv: []string{"omni"}}} // no live pane has this id
-	if err := writeMemory(stateDir, stale); err != nil {
+	if err := writeMemory(memory, stale); err != nil {
 		t.Fatal(err)
 	}
-	out, _ := runComebackWith(t, sampleSession, allowOmni(t), stateDir)
-	got, err := readMemory(stateDir)
+	out, _ := runComebackWith(t, sessionDir, sampleSession, allowOmni(t), stateDir)
+	got, err := readMemory(memory)
 	want := []Saved{
 		{PaneID: "wF:p2Y", Label: "viewer", Cwd: "/q", Argv: []string{"/usr/bin/omni", "panel"}},
 		{PaneID: "wG:pS", Label: "omnitool", Cwd: "/p", Argv: []string{"omni", "panel", "--cada", "30s"}},
@@ -123,14 +124,14 @@ func TestRunRemembersThePanesAndForgetsTheDeadOnes(t *testing.T) {
 }
 
 func TestSecondRestartRelaunchesFromTheMemory(t *testing.T) {
-	stateDir, configDir := t.TempDir(), allowOmni(t)
+	stateDir, sessionDir, configDir := t.TempDir(), t.TempDir(), allowOmni(t)
 	// First restart: session.json has the commands, and the plugin relaunches and remembers them.
-	_, calls := runComebackWith(t, sampleSession, configDir, stateDir)
+	_, calls := runComebackWith(t, sessionDir, sampleSession, configDir, stateDir)
 	if !strings.Contains(calls, "pane run wG:pS exec omni panel --cada 30s") {
 		t.Fatalf("the first restart did not relaunch:\n%s", calls)
 	}
 	// Second restart: herdr saved the session without them (as the relaunched panes were not opened with a command).
-	out, calls := runComebackWith(t, sessionWithoutCommands, configDir, stateDir)
+	out, calls := runComebackWith(t, sessionDir, sessionWithoutCommands, configDir, stateDir)
 	for _, want := range []string{"pane run wG:pS exec omni panel --cada 30s", "pane run wF:p2Y exec /usr/bin/omni panel"} {
 		if !strings.Contains(calls, want) {
 			t.Errorf("the second restart did not call %q:\n%s\n%s", want, calls, out)
@@ -140,47 +141,53 @@ func TestSecondRestartRelaunchesFromTheMemory(t *testing.T) {
 		t.Errorf("unexpected output:\n%s", out)
 	}
 	// ... and it still remembers them for the third.
-	if got, err := readMemory(stateDir); err != nil || len(got) != 2 {
+	if got, err := readMemory(sessionMemoryDir(stateDir, sessionDir)); err != nil || len(got) != 2 {
 		t.Errorf("after the second restart it remembers %+v (err = %v), want 2 panes", got, err)
 	}
 }
 
 func TestMemoryDoesNotRelaunchAPaneWhoseLabelChanged(t *testing.T) {
-	stateDir := t.TempDir()
-	if err := writeMemory(stateDir, []Saved{{PaneID: "wG:pS", Label: "was something else", Argv: []string{"omni", "panel"}}}); err != nil {
+	stateDir, sessionDir := t.TempDir(), t.TempDir()
+	memory := sessionMemoryDir(stateDir, sessionDir)
+	if err := writeMemory(memory, []Saved{{PaneID: "wG:pS", Label: "was something else", Argv: []string{"omni", "panel"}}}); err != nil {
 		t.Fatal(err)
 	}
-	out, calls := runComebackWith(t, sessionWithoutCommands, allowOmni(t), stateDir)
+	out, calls := runComebackWith(t, sessionDir, sessionWithoutCommands, allowOmni(t), stateDir)
 	if strings.Contains(calls, "pane run") || !strings.Contains(out, `its label is now "omnitool", not "was something else"`) {
 		t.Errorf("it should have skipped the pane:\n%s\n%s", calls, out)
 	}
 }
 
 func TestDryRunDoesNotWriteTheMemory(t *testing.T) {
-	stateDir := t.TempDir()
-	runComebackWith(t, sampleSession, allowOmni(t), stateDir, "--dry-run")
-	if _, err := os.Stat(filepath.Join(stateDir, "state.json")); !os.IsNotExist(err) {
+	stateDir, sessionDir := t.TempDir(), t.TempDir()
+	memory := sessionMemoryDir(stateDir, sessionDir)
+	runComebackWith(t, sessionDir, sampleSession, allowOmni(t), stateDir, "--dry-run")
+	if _, err := os.Stat(filepath.Join(memory, "state.json")); !os.IsNotExist(err) {
 		t.Errorf("--dry-run wrote state.json (err = %v)", err)
 	}
 }
 
 func TestABrokenMemoryDoesNotStopTheRelaunch(t *testing.T) {
-	stateDir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(stateDir, "state.json"), []byte("{no"), 0o644); err != nil {
+	stateDir, sessionDir := t.TempDir(), t.TempDir()
+	memory := sessionMemoryDir(stateDir, sessionDir)
+	if err := os.MkdirAll(memory, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	out, calls := runComebackWith(t, sampleSession, allowOmni(t), stateDir)
+	if err := os.WriteFile(filepath.Join(memory, "state.json"), []byte("{no"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out, calls := runComebackWith(t, sessionDir, sampleSession, allowOmni(t), stateDir)
 	if !strings.Contains(calls, "pane run wG:pS") || !strings.Contains(out, "state.json") {
 		t.Errorf("it should relaunch and warn about state.json:\n%s\n%s", calls, out)
 	}
-	if got, err := readMemory(stateDir); err != nil || len(got) != 2 {
+	if got, err := readMemory(memory); err != nil || len(got) != 2 {
 		t.Errorf("it should rewrite state.json: %+v, %v", got, err)
 	}
 }
 
 func TestItListsThePanesOnlyOnce(t *testing.T) {
 	for name, stateDir := range map[string]string{"without a state folder": "", "with a state folder": t.TempDir()} {
-		_, calls := runComebackWith(t, sampleSession, allowOmni(t), stateDir)
+		_, calls := runComebackWith(t, t.TempDir(), sampleSession, allowOmni(t), stateDir)
 		if n := strings.Count(calls, "pane list\n"); n != 1 {
 			t.Errorf("%s: pane list was called %d times, want 1:\n%s", name, n, calls)
 		}
@@ -224,16 +231,17 @@ func TestMemoryFileIsOnlyReadableByItsOwner(t *testing.T) {
 }
 
 func TestWhenSessionAndMemoryDisagreeTheRunUsesSessionAndRemembersIt(t *testing.T) {
-	stateDir := t.TempDir()
+	stateDir, sessionDir := t.TempDir(), t.TempDir()
+	memory := sessionMemoryDir(stateDir, sessionDir)
 	old := []Saved{{PaneID: "wG:pS", Label: "omnitool", Argv: []string{"omni", "old-command"}}}
-	if err := writeMemory(stateDir, old); err != nil {
+	if err := writeMemory(memory, old); err != nil {
 		t.Fatal(err)
 	}
-	out, calls := runComebackWith(t, sampleSession, allowOmni(t), stateDir)
+	out, calls := runComebackWith(t, sessionDir, sampleSession, allowOmni(t), stateDir)
 	if !strings.Contains(calls, "pane run wG:pS exec omni panel --cada 30s") || strings.Contains(calls, "old-command") {
 		t.Errorf("it should relaunch with the command of session.json, not the remembered one:\n%s\n%s", calls, out)
 	}
-	got, err := readMemory(stateDir)
+	got, err := readMemory(memory)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -249,7 +257,7 @@ func TestAStateFolderThatCannotBeWrittenWarnsButStillRelaunches(t *testing.T) {
 	if err := os.WriteFile(stateDir, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	out, calls := runComebackWith(t, sampleSession, allowOmni(t), stateDir) // fails the test if comeback exits with an error
+	out, calls := runComebackWith(t, t.TempDir(), sampleSession, allowOmni(t), stateDir) // fails the test if comeback exits with an error
 	if !strings.Contains(calls, "pane run wG:pS exec omni panel --cada 30s") {
 		t.Errorf("it should relaunch the panes:\n%s\n%s", calls, out)
 	}
@@ -312,6 +320,191 @@ func TestMemoryRoundTripForAnyPanes(t *testing.T) {
 		return err == nil && (len(panes) == 0 && len(got) == 0 || reflect.DeepEqual(got, panes))
 	}
 	if err := quick.Check(roundTrip, &quick.Config{MaxCount: 200}); err != nil {
+		t.Error(err)
+	}
+}
+
+// Two sessions whose panes have the same ids and labels, each with its own commands: whichever starts first, each one
+// relaunches its own and keeps them for the next time.
+func TestEachSessionHasItsOwnMemory(t *testing.T) {
+	stateDir, configDir, root := t.TempDir(), allowOmni(t), t.TempDir()
+	dirs := map[string]string{"default": filepath.Join(root, "herdr"), "b3": filepath.Join(root, "herdr", "sessions", "b3")}
+	for _, name := range []string{"default", "b3"} {
+		if err := os.MkdirAll(dirs[name], 0o755); err != nil {
+			t.Fatal(err)
+		}
+		runComebackWith(t, dirs[name], strings.ReplaceAll(sampleSession, `"panel"`, `"panel","`+name+`"`), configDir, stateDir)
+	}
+	for _, name := range []string{"default", "b3", "b3", "default"} {
+		out, calls := runComebackWith(t, dirs[name], sessionWithoutCommands, configDir, stateDir)
+		for _, want := range []string{
+			"pane run wG:pS exec omni panel " + name + " --cada 30s\n",
+			"pane run wF:p2Y exec /usr/bin/omni panel " + name + "\n",
+		} {
+			if !strings.Contains(calls, want) {
+				t.Errorf("session %s did not call %q:\n%s\n%s", name, want, calls, out)
+			}
+		}
+	}
+}
+
+// A session with other panes starts in between: the ones of the stopped session are not in it, and stay remembered.
+func TestAStoppedSessionKeepsItsMemory(t *testing.T) {
+	stateDir, configDir, stopped := t.TempDir(), allowOmni(t), t.TempDir()
+	panes := []Saved{{PaneID: "w3:pP", Label: "board", Argv: []string{"omni", "panel"}}} // not in the fake herdr
+	if err := writeMemory(sessionMemoryDir(stateDir, stopped), panes); err != nil {
+		t.Fatal(err)
+	}
+	out, _ := runComebackWith(t, t.TempDir(), sampleSession, configDir, stateDir)
+	if strings.Contains(out, "w3:pP") {
+		t.Errorf("it looked at a pane of another session:\n%s", out)
+	}
+	if got, err := readMemory(sessionMemoryDir(stateDir, stopped)); err != nil || !reflect.DeepEqual(got, panes) {
+		t.Errorf("the stopped session remembers %+v (err = %v), want %+v", got, err, panes)
+	}
+}
+
+func TestTheSameSessionFolderWrittenAnotherWayIsTheSameMemory(t *testing.T) {
+	root := t.TempDir()
+	dir, link := filepath.Join(root, "b3"), filepath.Join(root, "link")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionMemoryDir("/state", dir)
+	for _, same := range []string{dir + "/", link} {
+		if got := sessionMemoryDir("/state", same); got != want {
+			t.Errorf("sessionMemoryDir(%q) = %q, want %q", same, got, want)
+		}
+	}
+}
+
+// Up to 0.2.1 all the sessions shared one state.json, in the state folder itself.
+func TestTheFirstRunTakesItsPanesFromTheSharedMemory(t *testing.T) {
+	stateDir, sessionDir, configDir := t.TempDir(), t.TempDir(), allowOmni(t)
+	shared := []Saved{
+		{PaneID: "w3:pP", Label: "board", Argv: []string{"omni", "panel"}},    // a pane of another session
+		{PaneID: "wF:p2Y", Label: "another", Argv: []string{"omni", "panel"}}, // the same id, in another session
+		{PaneID: "wG:pS", Label: "omnitool", Cwd: "/p", Argv: []string{"omni", "panel", "--cada", "30s"}},
+	}
+	if err := writeMemory(stateDir, shared); err != nil {
+		t.Fatal(err)
+	}
+	out, calls := runComebackWith(t, sessionDir, sessionWithoutCommands, configDir, stateDir)
+	if !strings.Contains(calls, "pane run wG:pS exec omni panel --cada 30s") || !strings.Contains(out, "comeback: 1 launched, 0 skipped, 0 failed\n") {
+		t.Errorf("it should relaunch wG:pS and ignore the other two:\n%s\n%s", calls, out)
+	}
+	if got, err := readMemory(sessionMemoryDir(stateDir, sessionDir)); err != nil || !reflect.DeepEqual(got, shared[2:]) {
+		t.Errorf("the session remembers %+v (err = %v), want %+v", got, err, shared[2:])
+	}
+	if got, err := readMemory(stateDir); err != nil || !reflect.DeepEqual(got, shared) {
+		t.Errorf("the shared state.json has %+v (err = %v), want it untouched for the other sessions", got, err)
+	}
+}
+
+func TestWithItsOwnMemoryASessionIgnoresTheSharedOne(t *testing.T) {
+	stateDir, sessionDir := t.TempDir(), t.TempDir()
+	if err := writeMemory(stateDir, []Saved{{PaneID: "wG:pS", Label: "omnitool", Argv: []string{"omni", "old-command"}}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeMemory(sessionMemoryDir(stateDir, sessionDir), nil); err != nil { // it has run, with nothing to remember
+		t.Fatal(err)
+	}
+	out, calls := runComebackWith(t, sessionDir, sessionWithoutCommands, allowOmni(t), stateDir)
+	if strings.Contains(calls, "pane run") {
+		t.Errorf("it relaunched from the shared state.json:\n%s\n%s", calls, out)
+	}
+}
+
+// A session may be called like herdr's own folder, which is the one of the default session.
+func TestTwoSessionFoldersWithTheSameNameDoNotShareTheMemory(t *testing.T) {
+	stateDir, configDir := t.TempDir(), allowOmni(t)
+	byDefault := filepath.Join(t.TempDir(), "herdr")
+	named := filepath.Join(byDefault, "sessions", "herdr")
+	if err := os.MkdirAll(named, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	runComebackWith(t, byDefault, strings.ReplaceAll(sampleSession, `"panel"`, `"panel","one"`), configDir, stateDir)
+	runComebackWith(t, named, strings.ReplaceAll(sampleSession, `"panel"`, `"panel","two"`), configDir, stateDir)
+	for dir, want := range map[string]string{
+		byDefault: "pane run wG:pS exec omni panel one --cada 30s\n",
+		named:     "pane run wG:pS exec omni panel two --cada 30s\n",
+	} {
+		if out, calls := runComebackWith(t, dir, sessionWithoutCommands, configDir, stateDir); !strings.Contains(calls, want) {
+			t.Errorf("the session of %s did not call %q:\n%s\n%s", dir, want, calls, out)
+		}
+	}
+}
+
+func TestARelativeSessionFolderIsTheSameMemory(t *testing.T) {
+	root := t.TempDir()
+	dir := filepath.Join(root, "b3")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	want := sessionMemoryDir("/state", dir)
+	t.Chdir(root)
+	if got := sessionMemoryDir("/state", "b3"); got != want {
+		t.Errorf("from its parent folder, sessionMemoryDir(\"b3\") = %q, want %q", got, want)
+	}
+	t.Chdir(dir)
+	if got := sessionMemoryDir("/state", "."); got != want {
+		t.Errorf("from the session folder, sessionMemoryDir(\".\") = %q, want %q", got, want)
+	}
+}
+
+func TestWithoutAStateFolderTheRunWritesNoMemory(t *testing.T) {
+	sessionDir, cwd := fakeEnv(t, false), t.TempDir()
+	t.Setenv("HERDR_PLUGIN_STATE_DIR", "")
+	t.Chdir(cwd)
+	if err := run(sessionDir, false); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err := os.ReadDir(cwd); err != nil || len(entries) != 0 {
+		t.Errorf("it wrote %v in the current folder (err = %v), want nothing", entries, err)
+	}
+}
+
+// Whatever the old shared memory has, what a session takes from it is only its live panes, and once saved as its own
+// memory the next start recalls the same.
+func TestRecallingFromTheSharedMemoryTwiceGivesTheSame(t *testing.T) {
+	same := func(ids, labels []string, isLive, renamed []bool) bool {
+		var shared, want []Saved
+		var live []Pane
+		seen := map[string]bool{"": true}
+		for i, id := range ids {
+			if seen[id] || i >= len(labels) || i >= len(isLive) || i >= len(renamed) {
+				continue
+			}
+			seen[id] = true
+			s := Saved{PaneID: id, Label: labels[i], Argv: []string{"omni"}}
+			shared = append(shared, s)
+			switch {
+			case isLive[i] && renamed[i]:
+				live = append(live, Pane{ID: id, Label: labels[i] + " renamed"})
+			case isLive[i]:
+				live = append(live, Pane{ID: id, Label: labels[i]})
+				want = append(want, s)
+			}
+		}
+		stateDir := t.TempDir()
+		memory := sessionMemoryDir(stateDir, "/herdr/sessions/b3")
+		if err := writeMemory(stateDir, shared); err != nil {
+			return false
+		}
+		first, err := recall(memory, stateDir, live)
+		if err != nil || !reflect.DeepEqual(first, want) {
+			return false
+		}
+		if err := writeMemory(memory, first); err != nil {
+			return false
+		}
+		second, err := recall(memory, stateDir, live)
+		return err == nil && reflect.DeepEqual(second, first)
+	}
+	if err := quick.Check(same, &quick.Config{MaxCount: 200}); err != nil {
 		t.Error(err)
 	}
 }

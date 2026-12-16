@@ -129,10 +129,13 @@ func TestPublishGithubFirstVersionIsOneCommitWithoutTheAuthorsSetup(t *testing.T
 	}
 }
 
-func TestPublishGithubWorkflowRunsTheScriptOnEveryVersionTag(t *testing.T) {
+func TestPublishGithubWorkflowRunsTheScriptsOnMainAndOnEveryVersionTag(t *testing.T) {
 	workflow := readFile(t, filepath.Join(".gitea", "workflows", "publish-github.yml"))
 	for _, want := range []string{
-		`tags: ["v*"]`, // every vX.Y.Z tag
+		"branches: [main]", // the merge of a release PR
+		`tags: ["v*"]`,     // every vX.Y.Z tag
+		"contents: write",  // to push the tag
+		"sh scripts/tag-version.sh",
 		"sh scripts/publish-github.sh",
 		"GH_PUBLISH_TOKEN: ${{ secrets.GH_PUBLISH_TOKEN }}", // the secret the author stores
 		"actions/checkout",
@@ -142,7 +145,7 @@ func TestPublishGithubWorkflowRunsTheScriptOnEveryVersionTag(t *testing.T) {
 		}
 	}
 	if strings.Contains(workflow, "pull_request") {
-		t.Error("publish-github.yml must only run on tags")
+		t.Error("publish-github.yml must only run on main and on tags")
 	}
 }
 
@@ -267,5 +270,78 @@ func TestPublishGithubWorksWhenTheTagHasNoneOfTheExcludedPaths(t *testing.T) {
 
 	if got := gitIn(t, github, "ls-tree", "-r", "--name-only", "main"); got != strings.Join(githubFiles, "\n") {
 		t.Errorf("main has the files\n%s\nwant\n%s", got, strings.Join(githubFiles, "\n"))
+	}
+}
+
+// tagVersion runs scripts/tag-version.sh in a clone of the Gitea repository made as actions/checkout does: only the
+// last commit of main, without tags. It returns the clone and what the script prints on its standard output.
+func tagVersion(t *testing.T, gitea string) (clone, tag string, err error) {
+	t.Helper()
+	clone = filepath.Join(t.TempDir(), "clone")
+	gitIn(t, gitea, "clone", "-q", "--depth=1", "--no-tags", "file://"+gitea, clone)
+	script, err := filepath.Abs(filepath.Join("scripts", "tag-version.sh"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("sh", script)
+	cmd.Dir = clone
+	cmd.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_SYSTEM=/dev/null")
+	out, err := cmd.Output()
+	return clone, string(out), err
+}
+
+func TestTagVersionTagsANewVersionAndItCanBePublished(t *testing.T) {
+	gitea, github := newGitea(t), newGithub(t)
+	release(t, gitea, "v0.1.0")
+	gitIn(t, gitea, "tag", "-d", "v0.1.0") // merging the PR does not tag
+
+	clone, tag, err := tagVersion(t, gitea)
+
+	if err != nil || tag != "v0.1.0\n" {
+		t.Fatalf("tag-version.sh printed %q (%v), want v0.1.0", tag, err)
+	}
+	if got, want := gitIn(t, gitea, "rev-parse", "v0.1.0^{commit}"), gitIn(t, gitea, "rev-parse", "main"); got != want {
+		t.Errorf("tag v0.1.0 on Gitea is %s, want the merge commit %s", got, want)
+	}
+	if out, err := publish(t, clone, github, "v0.1.0"); err != nil {
+		t.Fatalf("publish-github.sh: %v\n%s", err, out)
+	}
+	if got := gitIn(t, github, "show", "v0.1.0:herdr-plugin.toml"); got != `version = "0.1.0"` {
+		t.Errorf("herdr-plugin.toml on GitHub = %q, want the one of the version", got)
+	}
+}
+
+func TestTagVersionDoesNotMoveTheTagOfAPublishedVersion(t *testing.T) {
+	gitea := newGitea(t)
+	release(t, gitea, "v0.1.0")
+	released := gitIn(t, gitea, "rev-parse", "v0.1.0")
+	gitIn(t, gitea, "commit", "-q", "--allow-empty", "-m", "feat: after the release")
+
+	clone, tag, err := tagVersion(t, gitea)
+
+	if err != nil || tag != "v0.1.0\n" {
+		t.Fatalf("tag-version.sh printed %q (%v), want v0.1.0", tag, err)
+	}
+	if got := gitIn(t, gitea, "rev-parse", "v0.1.0"); got != released {
+		t.Errorf("tag v0.1.0 on Gitea moved to %s, want %s", got, released)
+	}
+	// publish-github.sh needs it in the clone, to retry a publication that failed.
+	if got := gitIn(t, clone, "rev-parse", "v0.1.0"); got != released {
+		t.Errorf("tag v0.1.0 in the clone is %s, want %s", got, released)
+	}
+}
+
+func TestTagVersionFailsWithoutAVersion(t *testing.T) {
+	gitea := newGitea(t)
+	if err := os.WriteFile(filepath.Join(gitea, "herdr-plugin.toml"), []byte("name = \"x\"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(t, gitea, "commit", "-q", "-a", "-m", "no version")
+
+	if _, tag, err := tagVersion(t, gitea); err == nil {
+		t.Errorf("tag-version.sh succeeded without a version and printed %q", tag)
+	}
+	if tags := gitIn(t, gitea, "tag"); tags != "" {
+		t.Errorf("Gitea got the tags %s", tags)
 	}
 }

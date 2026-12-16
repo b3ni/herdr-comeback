@@ -1,22 +1,41 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
 )
 
 // herdr only keeps the `launch_argv` of the panes opened since the last restart, so a pane that was restored or
-// relaunched loses it in session.json. The plugin therefore remembers the command of each pane in state.json, in its
-// state folder, and uses it when session.json no longer has it.
+// relaunched loses it in session.json. The plugin therefore remembers the command of each pane in state.json, in a
+// folder of its own for each herdr session (sessionMemoryDir), and uses it when session.json no longer has it.
 const stateFile = "state.json"
 
 type stateJSON struct {
 	Panes []Saved `json:"panes"`
 }
 
-// readMemory reads the panes remembered in `dir`, the plugin's state folder. Without a folder, or without state.json
+// sessionMemoryDir is the folder, inside the plugin's state folder, with the memory of the herdr session of
+// `sessionDir`: pane ids repeat between sessions, so each one needs its own. The hash of the whole path tells apart two
+// session folders with the same name. Without a state folder there is none.
+func sessionMemoryDir(stateDir, sessionDir string) string {
+	if stateDir == "" {
+		return ""
+	}
+	if abs, err := filepath.Abs(sessionDir); err == nil {
+		sessionDir = abs
+	}
+	if real, err := filepath.EvalSymlinks(sessionDir); err == nil {
+		sessionDir = real
+	}
+	hash := sha256.Sum256([]byte(sessionDir))
+	return filepath.Join(stateDir, "sessions", fmt.Sprintf("%s-%x", filepath.Base(sessionDir), hash[:6]))
+}
+
+// readMemory reads the panes remembered in `dir`, the memory folder of a session. Without a folder, or without state.json
 // yet, there is nothing. An entry without an id or a command is dropped: it could not be relaunched.
 func readMemory(dir string) ([]Saved, error) {
 	if dir == "" {
@@ -37,6 +56,36 @@ func readMemory(dir string) ([]Saved, error) {
 	for _, p := range s.Panes {
 		if p.PaneID != "" && len(p.Argv) > 0 {
 			res = append(res, p)
+		}
+	}
+	return res, nil
+}
+
+// recall reads the memory of a session. If it has none yet, it takes its panes from the state.json that all the sessions
+// shared up to 0.2.1, in `stateDir` itself: only the live ones with the same id and label, as the rest may be another
+// session's. That file is left as it is, for the sessions that have not started since.
+func recall(memoryDir, stateDir string, live []Pane) ([]Saved, error) {
+	dir := memoryDir
+	_, err := os.Stat(filepath.Join(memoryDir, stateFile))
+	shared := os.IsNotExist(err)
+	if shared {
+		dir = stateDir
+	}
+	panes, err := readMemory(dir)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", filepath.Join(dir, stateFile), err)
+	}
+	if !shared {
+		return panes, nil
+	}
+	alive := map[Pane]bool{}
+	for _, p := range live {
+		alive[p] = true
+	}
+	var res []Saved
+	for _, s := range panes {
+		if alive[Pane{ID: s.PaneID, Label: s.Label}] {
+			res = append(res, s)
 		}
 	}
 	return res, nil

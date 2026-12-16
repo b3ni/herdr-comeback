@@ -8,7 +8,7 @@
 
 id = "herdr-comeback"
 name = "herdr-comeback"
-version = "0.2.1"
+version = "0.2.2"
 min_herdr_version = "0.9.5"
 description = "Relaunches the program of the plugin panes when herdr restores the session"
 platforms = ["linux", "macos"]

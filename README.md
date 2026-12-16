@@ -29,10 +29,13 @@ Anything else is skipped, with a line that says why. Running it again is safe: a
 left alone.
 
 Because herdr drops the command of a pane after a restart, the plugin remembers it: every time it runs, it saves the
-id, label and command of each live plugin pane in `state.json`, in the plugin's state folder (`HERDR_PLUGIN_STATE_DIR`),
-and it uses that when `session.json` no longer has the command. This way a pane is relaunched on every restart, not
-only the first one. A pane that no longer exists is forgotten. Without that folder (for example, running it by hand
-outside herdr) it remembers nothing. `--dry-run` does not write it.
+id, label and command of each live plugin pane in a `state.json`, in the plugin's state folder
+(`HERDR_PLUGIN_STATE_DIR`), and it uses that when `session.json` no longer has the command. This way a pane is
+relaunched on every restart, not only the first one. A pane that no longer exists is forgotten. Each herdr session has
+its own `state.json`, in `sessions/<session>-<hash>/`, so starting one session does not touch what is remembered for the
+others. The first time a session starts after updating from 0.2.1, it takes its panes from the single `state.json` that
+all of them shared. Without the state folder (for example, running it by hand outside herdr) it remembers nothing.
+`--dry-run` does not write it.
 
 To see what it would launch without launching anything, use the action **Relaunch the plugin panes (dry run)**
 (`relaunch-dry-run`), which runs it with `--dry-run`. From the command line:
